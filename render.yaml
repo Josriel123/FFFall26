@@ -6,7 +6,7 @@ services:
     rootDir: SharedLobby
     buildCommand: npm ci
     startCommand: npm start
-    healthCheckPath: /api/session
+    healthCheckPath: /health
     envVars:
       - key: NODE_VERSION
         value: "24"
@@ -14,3 +14,7 @@ services:
         value: "0.0.0.0"
       - key: TRUST_PROXY
         value: "1"
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false

@@ -2,7 +2,8 @@ const express = require("express");
 const { createHash, randomBytes, scrypt, timingSafeEqual } = require("node:crypto");
 const { mkdirSync } = require("node:fs");
 const { dirname, join, resolve } = require("node:path");
-const { DatabaseSync } = require("node:sqlite");
+const { createClient } = require("@libsql/client");
+const { pathToFileURL } = require("node:url");
 const { promisify } = require("node:util");
 const analyzeMatchup = require("./analysis-server");
 
@@ -15,13 +16,19 @@ const databasePath = process.env.SQLITE_PATH === ":memory:"
     ? ":memory:"
     : resolve(process.env.SQLITE_PATH || join(__dirname, "data", "lobby.sqlite"));
 
-if (databasePath !== ":memory:") {
+const url = process.env.TURSO_DATABASE_URL;
+const authToken = process.env.TURSO_AUTH_TOKEN;
+if (Boolean(url) !== Boolean(authToken) || (process.env.RENDER && !url)) {
+    throw new Error("Set TURSO_DATABASE_URL and TURSO_AUTH_TOKEN before starting the hosted app.");
+}
+if (!url && databasePath !== ":memory:") {
     mkdirSync(dirname(databasePath), { recursive: true });
 }
 
-const database = new DatabaseSync(databasePath);
-database.exec(`
-    PRAGMA journal_mode = WAL;
+const database = createClient(url ? { url, authToken } : {
+    url: databasePath === ":memory:" ? "file::memory:" : pathToFileURL(databasePath).href
+});
+const ready = database.executeMultiple(`
 
     CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY,
@@ -62,28 +69,36 @@ database.exec(`
     ) STRICT;
 `);
 
-const addUser = database.prepare(`
+function statement(sql) {
+    return {
+        run: (...args) => database.execute({ sql, args }),
+        async all(...args) { return (await database.execute({ sql, args })).rows; },
+        async get(...args) { return (await database.execute({ sql, args })).rows[0]; }
+    };
+}
+
+const addUser = statement(`
     INSERT INTO users (username, salt, password_hash)
     VALUES (?, ?, ?)
     ON CONFLICT (username) DO NOTHING
 `);
-const findUser = database.prepare("SELECT * FROM users WHERE username = ?");
-const addSession = database.prepare(`
+const findUser = statement("SELECT * FROM users WHERE username = ?");
+const addSession = statement(`
     INSERT INTO sessions (token_hash, user_id, expires_at)
     VALUES (?, ?, ?)
 `);
-const findSession = database.prepare(`
+const findSession = statement(`
     SELECT users.id, users.username FROM sessions
     JOIN users ON users.id = sessions.user_id
     WHERE sessions.token_hash = ? AND sessions.expires_at > ?
 `);
-const removeSession = database.prepare("DELETE FROM sessions WHERE token_hash = ?");
-const clearExpiredSessions = database.prepare("DELETE FROM sessions WHERE expires_at <= ?");
-const findStats = database.prepare(`
+const removeSession = statement("DELETE FROM sessions WHERE token_hash = ?");
+const clearExpiredSessions = statement("DELETE FROM sessions WHERE expires_at <= ?");
+const findStats = statement(`
     SELECT game, platform, wins, matches, kills, deaths, hoursPlayed
     FROM player_stats WHERE user_id = ? AND game = ?
 `);
-const saveStats = database.prepare(`
+const saveStats = statement(`
     INSERT INTO player_stats (user_id, game, platform, wins, matches, kills, deaths, hoursPlayed)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (user_id, game) DO UPDATE SET
@@ -94,7 +109,7 @@ const saveStats = database.prepare(`
         deaths = excluded.deaths,
         hoursPlayed = excluded.hoursPlayed
 `);
-const findLeaderboard = database.prepare(`
+const findLeaderboard = statement(`
     SELECT users.username, platform, wins, matches, kills, deaths, hoursPlayed
     FROM player_stats
     JOIN users ON users.id = player_stats.user_id
@@ -109,7 +124,8 @@ if (process.env.TRUST_PROXY === "1") {
 }
 
 app.use("/api", express.json({ limit: "16kb" }));
-app.use("/api", (request, response, next) => {
+app.use("/api", async (request, response, next) => {
+    await ready;
     response.set("Cache-Control", "no-store");
     next();
 });
@@ -129,21 +145,21 @@ function sessionUser(request) {
     return tokenHash ? findSession.get(tokenHash, Date.now()) : undefined;
 }
 
-function startSession(request, response, userId) {
+async function startSession(request, response, userId) {
     const previous = sessionTokenHash(request);
     if (previous) {
-        removeSession.run(previous);
+        await removeSession.run(previous);
     }
 
     const token = randomBytes(32).toString("hex");
     const now = Date.now();
-    clearExpiredSessions.run(now);
-    addSession.run(createHash("sha256").update(token).digest("hex"), userId, now + sessionDuration);
+    await clearExpiredSessions.run(now);
+    await addSession.run(createHash("sha256").update(token).digest("hex"), userId, now + sessionDuration);
     response.cookie(sessionCookie, token, { ...cookieSettings(request), maxAge: sessionDuration });
 }
 
-function requireUser(request, response, next) {
-    request.user = sessionUser(request);
+async function requireUser(request, response, next) {
+    request.user = await sessionUser(request);
     if (!request.user) {
         return response.status(401).json({ error: "Sign in to save game stats." });
     }
@@ -170,54 +186,47 @@ function validCount(value) {
     return Number.isInteger(value) && value >= 0 && value <= 1000000000;
 }
 
-app.get("/api/friends", requireUser, (request, response) => {
-    const friends = database.prepare("SELECT player_type AS type, player_name AS name FROM friends WHERE user_id = ?").all(request.user.id);
-    const incoming = database.prepare("SELECT username FROM users JOIN friend_requests ON users.id = sender WHERE recipient = ?").all(request.user.id);
-    const outgoing = database.prepare("SELECT username FROM users JOIN friend_requests ON users.id = recipient WHERE sender = ?").all(request.user.id);
+app.get("/api/friends", requireUser, async (request, response) => {
+    const friends = await statement("SELECT player_type AS type, player_name AS name FROM friends WHERE user_id = ?").all(request.user.id);
+    const incoming = await statement("SELECT username FROM users JOIN friend_requests ON users.id = sender WHERE recipient = ?").all(request.user.id);
+    const outgoing = await statement("SELECT username FROM users JOIN friend_requests ON users.id = recipient WHERE sender = ?").all(request.user.id);
     response.json({ friends, incoming: incoming.map(row => row.username), outgoing: outgoing.map(row => row.username) });
 });
 
-app.put("/api/friends", requireUser, (request, response) => {
+app.put("/api/friends", requireUser, async (request, response) => {
     const { type, name, added, action } = request.body || {};
     const sample = type === "sample" && players.some(player => !player.isMe && player.name === name);
-    const account = type === "registered" && typeof name === "string" && findUser.get(name);
+    const account = type === "registered" && typeof name === "string" && await findUser.get(name);
     if ((!sample && (!account || account.id === request.user.id)) || (sample && typeof added !== "boolean")) {
         return response.status(400).json({ error: "Choose another player." });
     }
     if (account) {
         const me = request.user.id;
         const other = account.id;
-        const removeRequest = database.prepare("DELETE FROM friend_requests WHERE sender = ? AND recipient = ?");
-        const removeFriend = database.prepare("DELETE FROM friends WHERE user_id = ? AND player_type = 'registered' AND player_name = ?");
+        const removeRequest = "DELETE FROM friend_requests WHERE sender = ? AND recipient = ?";
         if (action === "send") {
-            const pending = database.prepare("SELECT 1 FROM friend_requests WHERE sender = ? AND recipient = ?").get(other, me);
-            const existing = database.prepare("SELECT 1 FROM friends WHERE user_id = ? AND player_type = 'registered' AND player_name = ?").get(me, account.username);
-            if (pending || existing) return response.status(409).json({ error: "Check your friends list." });
-            database.prepare("INSERT OR IGNORE INTO friend_requests VALUES (?, ?)").run(me, other);
+            const result = await statement(`
+                INSERT OR IGNORE INTO friend_requests
+                SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM friend_requests WHERE sender = ? AND recipient = ?)
+                AND NOT EXISTS (SELECT 1 FROM friends WHERE user_id = ? AND player_type = 'registered' AND player_name = ?)
+            `).run(me, other, other, me, me, account.username);
+            if (!result.rowsAffected) return response.status(409).json({ error: "Check your friends list." });
         } else if (action === "cancel") {
-            removeRequest.run(me, other);
+            await statement(removeRequest).run(me, other);
         } else if (action === "decline") {
-            removeRequest.run(other, me);
-        } else if (action === "accept" || action === "remove") {
-            database.exec("BEGIN IMMEDIATE");
-            try {
-                if (action === "accept") {
-                    if (!removeRequest.run(other, me).changes) {
-                        database.exec("ROLLBACK");
-                        return response.status(409).json({ error: "This request is no longer pending." });
-                    }
-                    const add = database.prepare("INSERT OR IGNORE INTO friends VALUES (?, 'registered', ?)");
-                    add.run(me, account.username);
-                    add.run(other, request.user.username);
-                } else {
-                    removeFriend.run(me, account.username);
-                    removeFriend.run(other, request.user.username);
-                }
-                database.exec("COMMIT");
-            } catch (error) {
-                database.exec("ROLLBACK");
-                throw error;
-            }
+            await statement(removeRequest).run(other, me);
+        } else if (action === "accept") {
+            const add = `INSERT OR IGNORE INTO friends SELECT ?, 'registered', ?
+                WHERE EXISTS (SELECT 1 FROM friend_requests WHERE sender = ? AND recipient = ?)`;
+            const results = await database.batch([
+                { sql: add, args: [me, account.username, other, me] },
+                { sql: add, args: [other, request.user.username, other, me] },
+                { sql: removeRequest, args: [other, me] }
+            ], "write");
+            if (!results[2].rowsAffected) return response.status(409).json({ error: "This request is no longer pending." });
+        } else if (action === "remove") {
+            await statement(`DELETE FROM friends WHERE player_type = 'registered' AND
+                ((user_id = ? AND player_name = ?) OR (user_id = ? AND player_name = ?))`).run(me, account.username, other, request.user.username);
         } else {
             return response.status(400).json({ error: "Choose a friend action." });
         }
@@ -225,12 +234,12 @@ app.put("/api/friends", requireUser, (request, response) => {
     }
     const sql = added ? "INSERT OR IGNORE INTO friends VALUES (?, ?, ?)" :
         "DELETE FROM friends WHERE user_id = ? AND player_type = ? AND player_name = ?";
-    database.prepare(sql).run(request.user.id, type, sample ? name : account.username);
+    await statement(sql).run(request.user.id, type, sample ? name : account.username);
     response.json({ added });
 });
 
-app.get("/api/session", (request, response) => {
-    const user = sessionUser(request);
+app.get("/api/session", async (request, response) => {
+    const user = await sessionUser(request);
     response.json({ user: user ? { username: user.username } : null });
 });
 
@@ -247,57 +256,57 @@ app.post("/api/register", async (request, response) => {
 
     const salt = randomBytes(16).toString("hex");
     const passwordHash = await hashPassword(password, salt, 64);
-    const created = addUser.run(username, salt, passwordHash);
-    if (!created.changes) {
+    const created = await addUser.run(username, salt, passwordHash);
+    if (!created.rowsAffected) {
         return response.status(409).json({ error: "That username is already taken." });
     }
 
-    startSession(request, response, created.lastInsertRowid);
+    await startSession(request, response, created.lastInsertRowid);
     response.status(201).json({ user: { username } });
 });
 
 app.post("/api/login", async (request, response) => {
     const { username, password } = readCredentials(request);
-    const user = validUsername(username) && validPassword(password) ? findUser.get(username) : null;
+    const user = validUsername(username) && validPassword(password) ? await findUser.get(username) : null;
     if (!user) {
         return response.status(401).json({ error: "The username or password is incorrect." });
     }
 
     const passwordHash = await hashPassword(password, user.salt, 64);
-    if (!timingSafeEqual(passwordHash, user.password_hash)) {
+    if (!timingSafeEqual(passwordHash, Buffer.from(user.password_hash))) {
         return response.status(401).json({ error: "The username or password is incorrect." });
     }
 
-    startSession(request, response, user.id);
+    await startSession(request, response, user.id);
     response.json({ user: { username: user.username } });
 });
 
-app.post("/api/logout", (request, response) => {
+app.post("/api/logout", async (request, response) => {
     const tokenHash = sessionTokenHash(request);
     if (tokenHash) {
-        removeSession.run(tokenHash);
+        await removeSession.run(tokenHash);
     }
     response.clearCookie(sessionCookie, cookieSettings(request));
     response.json({ user: null });
 });
 
-app.get("/api/leaderboard", (request, response) => {
+app.get("/api/leaderboard", async (request, response) => {
     const game = request.query.game;
     if (!games.includes(game)) {
         return response.status(400).json({ error: "Choose a game from the list." });
     }
-    response.json({ entries: findLeaderboard.all(game) });
+    response.json({ entries: await findLeaderboard.all(game) });
 });
 
-app.get("/api/me/stats", requireUser, (request, response) => {
+app.get("/api/me/stats", requireUser, async (request, response) => {
     const game = request.query.game;
     if (!games.includes(game)) {
         return response.status(400).json({ error: "Choose a game from the list." });
     }
-    response.json({ stats: findStats.get(request.user.id, game) || null });
+    response.json({ stats: await findStats.get(request.user.id, game) || null });
 });
 
-app.put("/api/me/stats", requireUser, (request, response) => {
+app.put("/api/me/stats", requireUser, async (request, response) => {
     const { game, platform, wins, matches, kills, deaths, hoursPlayed } = request.body || {};
     if (!games.includes(game) || !gameCatalog[game].platforms.includes(platform)) {
         return response.status(400).json({ error: "Choose a game and platform from the lists." });
@@ -309,11 +318,17 @@ app.put("/api/me/stats", requireUser, (request, response) => {
         return response.status(400).json({ error: "Enter hours played as a number between 0 and 1,000,000." });
     }
 
-    saveStats.run(request.user.id, game, platform, wins, matches, kills, deaths, hoursPlayed);
+    await saveStats.run(request.user.id, game, platform, wins, matches, kills, deaths, hoursPlayed);
     response.json({ stats: { game, platform, wins, matches, kills, deaths, hoursPlayed } });
 });
 
 app.post("/api/analysis", analyzeMatchup);
+
+app.get("/health", async (request, response) => {
+    await ready;
+    await database.execute("SELECT 1");
+    response.json({ storage: url ? "remote" : "local" });
+});
 
 app.get("/", (request, response) => response.sendFile(join(__dirname, "index.html")));
 
@@ -345,7 +360,7 @@ app.use((error, request, response, next) => {
     response.status(500).json({ error: "Shared Lobby could not complete this request." });
 });
 
-if (require.main === module) {
+function startServer() {
     const host = process.env.HOST || (process.env.RENDER ? "0.0.0.0" : "127.0.0.1");
     const port = Number(process.env.PORT || 3000);
     const server = app.listen(port, host, (error) => {
@@ -355,6 +370,13 @@ if (require.main === module) {
             return;
         }
         console.log("Shared Lobby is running on port " + server.address().port);
+    });
+}
+
+if (require.main === module) {
+    ready.then(startServer).catch(() => {
+        console.error("Database initialization failed. Check the database settings.");
+        process.exitCode = 1;
     });
 }
 
