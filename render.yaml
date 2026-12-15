@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: shared-lobby
+    runtime: node
+    plan: free
+    rootDir: SharedLobby
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/session
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: HOST
+        value: "0.0.0.0"
+      - key: TRUST_PROXY
+        value: "1"

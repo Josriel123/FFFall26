@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="See the worldwide rankings for each game and compare two players across platforms.">
+    <title>Shared Lobby</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%230c1317'/%3E%3Cpath fill='%23b4e8ed' d='M9 7h6l-4 18H5z'/%3E%3Cpath fill='%23ffcf7b' d='M21 7h6l-4 18h-6z'/%3E%3C/svg%3E">
+    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="leaderboard.css">
+    <script src="sample-data.js" defer></script>
+    <script src="analysis.js" defer></script>
+    <script src="script.js" defer></script>
+    <script src="leaderboard.js" defer></script>
+    <script src="accounts.js" defer></script>
+</head>
+<body data-view="leaderboard">
+    <header class="site-header">
+        <div class="shell header-inner">
+            <a class="site-name" href="#leaderboard"><span class="lobby-mark" aria-hidden="true"></span>Shared Lobby</a>
+            <nav class="site-nav" aria-label="Main navigation">
+                <a href="#leaderboard">Leaderboard</a>
+                <a href="#compare">Compare</a>
+                <a href="#achievements">Achievements</a>
+                <a href="#friends">Friends<span id="request-count" hidden></span></a>
+                <a href="#profile">Profile</a>
+            </nav>
+        </div>
+    </header>
+
+    <main class="shell">
+        <noscript><p class="notice">Turn on JavaScript to view rankings and compare players.</p></noscript>
+
+        <div class="game-header">
+            <div>
+                <h1 id="page-title">Worldwide leaderboard</h1>
+                <p id="board-info"></p>
+                <div class="game-context" hidden>
+                    <p id="game-details"></p>
+                    <span class="data-label">Sample data</span>
+                </div>
+                <p id="profile-info" hidden>Save your lifetime stats and see where you rank in each game.</p>
+            </div>
+            <div id="shared-games" class="shared-games">
+                <details id="game-picker" class="game-picker">
+                    <summary id="game-control" class="game-control">
+                        <img id="selected-game-image" class="game-thumbnail" src="images/destiny-2.jpg" alt="">
+                        <span>
+                            <span id="games-heading">All games</span>
+                            <span id="selected-game-name">Destiny 2</span>
+                        </span>
+                    </summary>
+                    <div class="game-menu">
+                        <label class="sr-only" for="game-search">Search games</label>
+                        <input id="game-search" type="search" placeholder="Search games" autocomplete="off">
+                        <ul id="game-list" aria-labelledby="games-heading"></ul>
+                        <p id="game-search-empty" class="notice" role="status" hidden>No games match your search.</p>
+                    </div>
+                </details>
+            </div>
+        </div>
+
+        <section id="friends" hidden>
+            <p id="friends-info" class="section-context"></p>
+            <p id="friends-status" role="status"></p>
+            <div class="friends-layout">
+                <section>
+                    <div class="section-top"><h2 id="friends-heading">My friends</h2><a class="section-link" href="#leaderboard">Find players</a></div>
+                    <div id="friend-list"></div>
+                </section>
+                <section>
+                    <h2>Friend requests</h2>
+                    <div id="incoming-list"></div>
+                    <h2>Sent requests</h2>
+                    <div id="outgoing-list"></div>
+                </section>
+            </div>
+        </section>
+        <section id="player-profile" hidden>
+            <div class="section-top">
+                <a class="section-link" href="#leaderboard">Back to leaderboard</a>
+                <div class="friend-actions">
+                    <button class="action" id="view-friends" hidden>View friends leaderboard</button>
+                    <button class="action" id="friend-toggle" hidden>Add friend</button>
+                    <button class="action primary-action" id="player-compare">Compare with me</button>
+                </div>
+            </div>
+            <p id="player-message" role="status"></p>
+            <p id="friend-message" role="status"></p>
+            <div id="player-content" hidden>
+                <div id="player-games" role="group" aria-label="Player games"></div>
+                <div class="player-report">
+                    <section>
+                        <h2 id="player-game"></h2>
+                        <p id="player-mode" class="section-context"></p>
+                        <div class="preview-score"><span id="player-rate"></span> Win rate</div>
+                        <dl id="player-numbers" class="preview-list"></dl>
+                    </section>
+                    <section>
+                        <h2>Achievements</h2>
+                        <p id="player-progress" class="section-context"></p>
+                        <table class="lobby-table achievement-table"><tbody id="player-goals"></tbody></table>
+                    </section>
+                </div>
+            </div>
+        </section>
+        <section id="leaderboard" aria-labelledby="page-title">
+            <div id="podium" aria-label="Top players"></div>
+            <div class="board-tools">
+                <div class="board-tabs" role="group" aria-label="Player list">
+                    <button id="demo-board" aria-pressed="true">Sample players</button>
+                    <button id="real-board" aria-pressed="false">Registered players</button>
+                    <button id="friends-only" aria-pressed="false">Friends only</button>
+                    <button id="my-rank" hidden></button>
+                </div>
+                <div class="filters">
+                    <label class="search-box">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+                        <input type="search" id="rank-search" placeholder="Find a player" aria-label="Find a player">
+                    </label>
+                    <select id="rank-platform" aria-label="Filter by platform"></select>
+                    <select id="rank-sort" aria-label="Rank by">
+                        <option value="rate">Win rate</option>
+                        <option value="wins">Wins</option>
+                        <option value="kd">K/D ratio</option>
+                        <option value="matches">Matches</option>
+                        <option value="hoursPlayed">Hours</option>
+                    </select>
+                </div>
+            </div>
+            <section id="rank-story" class="story" hidden>
+                <div class="story-copy">
+                    <h2>Win rate vs. matches played</h2>
+                    <p id="rank-takeaway"></p>
+                    <select id="spotlight" aria-label="Highlight a player"></select>
+                    <p id="spotlight-detail" aria-live="polite"></p>
+                </div>
+                <figure class="distribution">
+                    <div id="scatter" aria-label="Player win rates by number of matches"></div>
+                    <figcaption>Matches played · Dashed line shows median win rate</figcaption>
+                </figure>
+            </section>
+            <table id="leaderboard-table">
+                <caption class="sr-only">Player rankings for the selected game</caption>
+                <thead>
+                    <tr>
+                        <th>Rank</th>
+                        <th>Player</th>
+                        <th><button data-sort="rate">Win rate</button></th>
+                        <th><button data-sort="wins">Wins</button></th>
+                        <th><button data-sort="matches">Matches</button></th>
+                        <th><button data-sort="kd">K/D</button></th>
+                        <th><button data-sort="hoursPlayed">Hours</button></th>
+                        <th><span class="sr-only">Compare players</span></th>
+                    </tr>
+                </thead>
+                <tbody id="leaderboard-rows"></tbody>
+            </table>
+            <p id="leaderboard-status" role="status"></p>
+            <div class="board-footer">
+                <span id="result-count" role="status"></span>
+                <button id="more-players" hidden>Show more players</button>
+                <a id="add-stats" href="#profile">Add your stats</a>
+            </div>
+        </section>
+
+        <section id="matchup" class="match-stage" aria-label="Player matchup" hidden>
+            <div class="player-grid">
+                <div class="player first-player">
+                    <details id="first-picker" class="player-picker">
+                        <summary id="first-player" class="player-trigger">
+                            <span class="sr-only">Player 1</span>
+                            <span id="first-name" class="player-name"></span>
+                            <span id="first-platform" class="platform"></span>
+                        </summary>
+                        <div class="player-menu">
+                            <p class="player-menu-title">Sample players</p>
+                            <ul id="first-options" class="player-options"></ul>
+                        </div>
+                    </details>
+                </div>
+                <div class="match-divider" aria-hidden="true"><span>VS</span></div>
+                <div class="player second-player">
+                    <details id="second-picker" class="player-picker">
+                        <summary id="second-player" class="player-trigger">
+                            <span class="sr-only">Player 2</span>
+                            <span id="second-name" class="player-name"></span>
+                            <span id="second-platform" class="platform"></span>
+                        </summary>
+                        <div class="player-menu">
+                            <p class="player-menu-title">Sample players</p>
+                            <ul id="second-options" class="player-options"></ul>
+                        </div>
+                    </details>
+                </div>
+            </div>
+
+            <div id="rates" class="rate-grid" hidden>
+                <h2 class="metric-label" id="metric-label">Win rate</h2>
+                <div class="rate first-rate">
+                    <span id="first-rate-name" class="sr-only"></span>
+                    <span id="first-rate" class="rate-value"></span>
+                    <span id="first-record" class="record"></span>
+                    <span class="rate-track" aria-hidden="true"><span id="first-bar"></span></span>
+                </div>
+                <div class="rate second-rate">
+                    <span id="second-rate-name" class="sr-only"></span>
+                    <span id="second-rate" class="rate-value"></span>
+                    <span id="second-record" class="record"></span>
+                    <span class="rate-track" aria-hidden="true"><span id="second-bar"></span></span>
+                </div>
+            </div>
+        </section>
+
+        <div id="compare" hidden>
+        <section id="match-story" class="story" hidden>
+            <div class="story-copy">
+                <h2 id="match-question">Over 10 matches</h2>
+                <p id="match-takeaway"></p>
+                <div class="period-buttons" role="group" aria-label="Comparison scale">
+                    <button id="average" aria-pressed="true">Per 10 matches</button>
+                    <button id="totals" aria-pressed="false">Lifetime totals</button>
+                </div>
+            </div>
+            <figure class="paired-chart">
+                <figcaption id="pair-key"></figcaption>
+                <div id="pair-bars"></div>
+                    <p class="section-context">Each pair of bars uses its own scale.</p>
+            </figure>
+        </section>
+        <section class="match-stats" aria-labelledby="match-stats-heading">
+            <div class="section-top">
+                <h2 id="match-stats-heading">Match stats</h2>
+                <a href="#achievements" class="section-link">View achievements</a>
+            </div>
+            <div id="scorecard" hidden>
+                <table class="score-table">
+                    <thead>
+                        <tr>
+                            <th scope="col" id="first-stat-name"></th>
+                            <th scope="col">Lifetime</th>
+                            <th scope="col" id="second-stat-name"></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td id="first-wins"></td>
+                            <th scope="row">Wins</th>
+                            <td id="second-wins"></td>
+                        </tr>
+                        <tr>
+                            <td id="first-matches"></td>
+                            <th scope="row">Matches played</th>
+                            <td id="second-matches"></td>
+                        </tr>
+                    </tbody>
+                    <tbody>
+                        <tr>
+                            <td id="first-kd"></td>
+                            <th scope="row">K/D ratio</th>
+                            <td id="second-kd"></td>
+                        </tr>
+                        <tr>
+                            <td id="first-kills"></td>
+                            <th scope="row">Kills</th>
+                            <td id="second-kills"></td>
+                        </tr>
+                        <tr>
+                            <td id="first-deaths"></td>
+                            <th scope="row">Deaths</th>
+                            <td id="second-deaths"></td>
+                        </tr>
+                    </tbody>
+                    <tbody>
+                        <tr>
+                            <td id="first-hours"></td>
+                            <th scope="row">Hours played</th>
+                            <td id="second-hours"></td>
+                        </tr>
+                    </tbody>
+                </table>
+                <p id="comparison-summary" class="comparison-summary" role="status"></p>
+            </div>
+            <p id="scorecard-empty" class="notice" role="status" hidden>Pick another player to compare.</p>
+        </section>
+
+        <section id="analysis" class="analysis-panel" aria-labelledby="analysis-heading" hidden>
+            <div class="section-top">
+                <div>
+                    <h2 id="analysis-heading">Performance analysis</h2>
+                    <p id="analysis-source" class="section-context"></p>
+                </div>
+                <button id="generate-analysis" type="button" class="action" hidden>Generate live analysis</button>
+            </div>
+            <p id="analysis-text" class="analysis-text" role="status"></p>
+            <p id="analysis-status" class="section-context" role="status" hidden></p>
+        </section>
+
+        </div>
+
+        <section id="achievements" aria-labelledby="achievements-heading" hidden>
+            <div class="section-top">
+                <h2 id="achievements-heading">Lobby milestones</h2>
+                <a href="#compare" class="section-link">View match stats</a>
+            </div>
+            <table id="achievement-table" class="lobby-table achievement-table" hidden>
+                <caption class="sr-only">Sample achievement milestones</caption>
+                <thead>
+                    <tr>
+                        <th scope="col" id="first-achievement-name"></th>
+                        <th scope="col">Goal</th>
+                        <th scope="col" id="second-achievement-name"></th>
+                    </tr>
+                </thead>
+                <tbody id="achievement-rows"></tbody>
+            </table>
+            <p id="achievement-empty" class="notice" hidden>Pick two players with a shared game.</p>
+        </section>
+
+        <section id="profile" aria-labelledby="page-title" hidden>
+            <div class="profile-main">
+            <p id="profile-offline" class="notice" hidden>Open the Shared Lobby server to register and save stats.</p>
+            <p id="profile-status" class="notice" role="status"></p>
+            <form id="account-form" class="profile-form" hidden>
+                <h2>Join the leaderboard</h2>
+                <div class="form-grid">
+                    <div class="form-field">
+                        <label for="account-username">Player name</label>
+                        <input id="account-username" name="username" autocomplete="username" minlength="3" maxlength="24" placeholder="Your display name" required>
+                    </div>
+                    <div class="form-field">
+                        <label for="account-password">Password</label>
+                        <input id="account-password" name="password" type="password" autocomplete="current-password" minlength="8" maxlength="128" placeholder="At least 8 characters" required>
+                    </div>
+                </div>
+                <div class="form-actions">
+                    <button id="account-register" type="submit" class="action primary-action">Create account</button>
+                    <button id="account-login" type="submit" class="action">Sign in</button>
+                </div>
+            </form>
+            <div id="profile-signed-in" class="profile-form" hidden>
+                <div class="section-top">
+                    <h2 id="profile-username"></h2>
+                    <button id="account-logout" type="button" class="action">Sign out</button>
+                </div>
+                <form id="profile-stats">
+                    <div class="form-grid">
+                        <div class="form-field">
+                            <label for="profile-game">Game</label>
+                            <select id="profile-game"></select>
+                        </div>
+                        <div class="form-field">
+                            <label for="profile-platform">Platform</label>
+                            <select id="profile-platform"></select>
+                        </div>
+                    </div>
+                    <p id="profile-mode" class="section-context"></p>
+                    <div class="form-grid stat-fields">
+                        <div class="form-field"><label for="profile-wins">Wins</label><input id="profile-wins" type="number" min="0" step="1" required></div>
+                        <div class="form-field"><label for="profile-matches">Matches played</label><input id="profile-matches" type="number" min="1" step="1" required></div>
+                        <div class="form-field"><label for="profile-kills">Kills</label><input id="profile-kills" type="number" min="0" step="1" required></div>
+                        <div class="form-field"><label for="profile-deaths">Deaths</label><input id="profile-deaths" type="number" min="0" step="1" required></div>
+                        <div class="form-field"><label for="profile-hours">Hours played</label><input id="profile-hours" type="number" min="0" step="0.1" required></div>
+                    </div>
+                    <div class="form-actions">
+                        <button id="profile-save" type="submit" class="action primary-action">Save game stats</button>
+                        <p id="stats-status" class="section-context" role="status"></p>
+                    </div>
+                </form>
+            </div>
+            </div>
+            <aside id="profile-preview" aria-labelledby="preview-heading">
+                <div class="preview-title">
+                    <img id="preview-art" src="images/destiny-2.jpg" alt="">
+                    <div>
+                        <h2 id="preview-heading">Destiny 2</h2>
+                        <p id="preview-info" class="section-context"></p>
+                    </div>
+                </div>
+                <div class="preview-score">
+                    <span id="preview-rate"></span>
+                    <span>Win rate</span>
+                </div>
+                <dl class="preview-list">
+                    <div><dt>Wins</dt><dd id="preview-wins"></dd></div>
+                    <div><dt>Matches</dt><dd id="preview-matches"></dd></div>
+                    <div><dt>K/D ratio</dt><dd id="preview-kd"></dd></div>
+                    <div><dt>Hours played</dt><dd id="preview-hours"></dd></div>
+                </dl>
+                <a class="section-link" href="#leaderboard" id="profile-board">View leaderboard</a>
+            </aside>
+        </section>
+    </main>
+</body>
+</html>
